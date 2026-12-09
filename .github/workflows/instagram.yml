@@ -1,0 +1,19 @@
+name: Instagram Connection Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-connection:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify Instagram API
+        env:
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+        run: |
+          curl --fail --silent --show-error \
+            --get "https://graph.instagram.com/${IG_USER_ID}" \
+            --data-urlencode "fields=id,username" \
+            --header "Authorization: Bearer ${IG_ACCESS_TOKEN}"
