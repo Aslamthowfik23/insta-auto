@@ -1,19 +1,31 @@
-name: Instagram Connection Test
+name: Instagram Publishing Test
 
 on:
   workflow_dispatch:
 
 jobs:
-  test-connection:
+  publish:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Verify Instagram API
+      - name: Publish first poster
         env:
-          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_ID: ${{ secrets.IG_USER_ID }}
         run: |
-          curl --fail-with-body --silent --show-error \
-            --get "https://graph.facebook.com/v26.0/${IG_USER_ID}" \
-            --data-urlencode "fields=id,username" \
-            --header "Authorization: Bearer ${IG_ACCESS_TOKEN}"
+          API="https://graph.facebook.com/v26.0"
+          IMAGE="https://raw.githubusercontent.com/Aslamthowfik23/insta-auto/main/posters/post_001.jpg"
+
+          RESPONSE=$(curl --fail-with-body -sS -X POST \
+            "$API/$IG_ID/media" \
+            --data-urlencode "image_url=$IMAGE" \
+            --data-urlencode "caption=Become 1% better every day. #discipline #mindset #selfimprovement" \
+            --header "Authorization: Bearer $TOKEN")
+
+          ID=$(echo "$RESPONSE" | jq -er '.id')
+
+          sleep 30
+
+          curl --fail-with-body -sS -X POST \
+            "$API/$IG_ID/media_publish" \
+            --data-urlencode "creation_id=$ID" \
+            --header "Authorization: Bearer $TOKEN"
