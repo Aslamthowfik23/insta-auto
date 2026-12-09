@@ -1,31 +1,262 @@
-name: Instagram Publishing Test
+name: Instagram Auto Publisher
 
 on:
+  schedule:
+    - cron: '30 1 * * *'
+    - cron: '30 7 * * *'
+    - cron: '30 14 * * *'
   workflow_dispatch:
+    inputs:
+      publish_now:
+        description: 'Publish immediately (unchecked = preview only)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: instagram-publishing
+  cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Publish first poster
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Publish Instagram Poster
         env:
           TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           IG_ID: ${{ secrets.IG_USER_ID }}
+          EVENT: ${{ github.event_name }}
+          PUBLISH_NOW: ${{ inputs.publish_now }}
+          SLOT: ${{ github.event.schedule }}
+
         run: |
+          set -euo pipefail
+
           API="https://graph.facebook.com/v26.0"
-          IMAGE="https://raw.githubusercontent.com/Aslamthowfik23/insta-auto/main/posters/post_001.jpg"
+          BASE="https://raw.githubusercontent.com/Aslamthowfik23/insta-auto/main"
+
+          STATE="posting_state.txt"
+
+          if [ -f instagram_master_scheduled.csv ]; then
+            CSV="instagram_master_scheduled.csv"
+          else
+            CSV="instagram_master.csv"
+          fi
+
+          export CSV
+
+          git config user.name "Instagram Bot"
+          git config user.email "bot@users.noreply.github.com"
+
+          python3 <<'PY'
+          import csv
+          import json
+          import os
+          from pathlib import Path
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          if list(Path(".").glob("pending_*.txt")):
+              raise RuntimeError("Previous publication requires review.")
+
+          path = Path(os.environ["CSV"])
+
+          with path.open(encoding="utf-8-sig", newline="") as f:
+              rows = list(csv.DictReader(f))
+
+          rows.sort(key=lambda r: int(r["id"]))
+
+          if [int(r["id"]) for r in rows] != list(range(1, 101)):
+              raise ValueError("CSV must contain 100 unique poster IDs.")
+
+          state = Path("posting_state.txt")
+
+          minimum = max(
+              2,
+              int(state.read_text().strip()) if state.exists() else 2
+          )
+
+          pending = [
+              r for r in rows
+              if int(r["id"]) >= minimum
+              and r["status"].strip().lower() != "published"
+          ]
+
+          result = {"ready": False}
+
+          if pending:
+              row = pending[0]
+              number = int(row["id"])
+              image = row["image_filename"].strip()
+              caption = row["publish_caption"].strip()
+
+              if image != f"posters/post_{number:03d}.jpg":
+                  raise ValueError("Incorrect poster filename.")
+
+              if not Path(image).is_file():
+                  raise FileNotFoundError(image)
+
+              if not caption or len(caption) > 2200:
+                  raise ValueError("Invalid caption.")
+
+              now = datetime.now(ZoneInfo("Asia/Kolkata"))
+
+              date = row.get("scheduled_date_ist", "").strip()
+              time = row.get("scheduled_time_ist", "").strip()
+
+              scheduled = None
+
+              if date and time:
+                  scheduled = datetime.fromisoformat(
+                      date + "T" + time
+                  ).replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+
+              slots = {
+                  "30 1 * * *": "07:00",
+                  "30 7 * * *": "13:00",
+                  "30 14 * * *": "20:00"
+              }
+
+              slot = slots.get(os.environ.get("SLOT"), "")
+              slot_key = now.strftime("%Y-%m-%d") + "_" + slot
+
+              manual = os.environ["EVENT"] == "workflow_dispatch"
+
+              if manual:
+                  ready = os.environ.get("PUBLISH_NOW") == "true"
+              else:
+                  ready = bool(slot) and (
+                      scheduled is None or now >= scheduled
+                  )
+
+                  last = Path("last_slot.txt")
+
+                  if last.exists() and last.read_text().strip() == slot_key:
+                      ready = False
+
+              result = {
+                  "ready": ready,
+                  "number": number,
+                  "image": image,
+                  "caption": caption,
+                  "song": row["song"],
+                  "artist": row["artist"],
+                  "slot": slot_key
+              }
+
+              print("Poster:", number)
+              print("Image:", image)
+              print("Caption:", caption)
+              print("Suggested song:", row["song"])
+              print("Artist:", row["artist"])
+              print("Scheduled:", scheduled)
+              print("Ready:", ready)
+
+          else:
+              print("All 100 posters completed.")
+
+          Path("/tmp/post.json").write_text(
+              json.dumps(result), encoding="utf-8"
+          )
+          PY
+
+          if [ "$(jq -r '.ready' /tmp/post.json)" != "true" ]; then
+            echo "Preview only, not due, or all posters completed."
+            exit 0
+          fi
+
+          NUMBER=$(jq -r '.number' /tmp/post.json)
+          IMAGE="$BASE/$(jq -r '.image' /tmp/post.json)"
+          CAPTION=$(jq -r '.caption' /tmp/post.json)
+
+          PENDING="pending_${NUMBER}.txt"
+
+          export NUMBER
 
           RESPONSE=$(curl --fail-with-body -sS -X POST \
             "$API/$IG_ID/media" \
             --data-urlencode "image_url=$IMAGE" \
-            --data-urlencode "caption=Become 1% better every day. #discipline #mindset #selfimprovement" \
+            --data-urlencode "caption=$CAPTION" \
             --header "Authorization: Bearer $TOKEN")
 
           ID=$(echo "$RESPONSE" | jq -er '.id')
 
-          sleep 30
+          for attempt in $(seq 1 12); do
 
-          curl --fail-with-body -sS -X POST \
+            STATUS=$(curl --fail-with-body -sS \
+              "$API/$ID?fields=status_code" \
+              --header "Authorization: Bearer $TOKEN" \
+              | jq -er '.status_code')
+
+            if [ "$STATUS" = "FINISHED" ]; then
+              break
+            fi
+
+            if [ "$STATUS" = "ERROR" ] || [ "$STATUS" = "EXPIRED" ]; then
+              exit 1
+            fi
+
+            sleep 10
+
+          done
+
+          test "$STATUS" = "FINISHED"
+
+          echo "$NUMBER" > "$STATE"
+          echo "$ID" > "$PENDING"
+
+          git add "$STATE" "$PENDING"
+          git commit -m "Reserve poster $NUMBER"
+          git push
+
+          RESULT=$(curl --fail-with-body -sS -X POST \
             "$API/$IG_ID/media_publish" \
             --data-urlencode "creation_id=$ID" \
-            --header "Authorization: Bearer $TOKEN"
+            --header "Authorization: Bearer $TOKEN")
+
+          MEDIA_ID=$(echo "$RESULT" | jq -er '.id')
+
+          python3 <<'PY'
+          import csv
+          import os
+
+          path = os.environ["CSV"]
+          number = int(os.environ["NUMBER"])
+
+          with open(path, encoding="utf-8-sig", newline="") as f:
+              reader = csv.DictReader(f)
+              fields = reader.fieldnames
+              rows = list(reader)
+
+          for row in rows:
+              if int(row["id"]) == 1 or int(row["id"]) == number:
+                  row["status"] = "Published"
+
+          with open(path, "w", encoding="utf-8", newline="") as f:
+              writer = csv.DictWriter(f, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(rows)
+          PY
+
+          echo "$((NUMBER + 1))" > "$STATE"
+
+          if [ "$EVENT" = "schedule" ]; then
+            jq -r '.slot' /tmp/post.json > last_slot.txt
+            git add last_slot.txt
+          fi
+
+          git rm "$PENDING"
+          git add "$STATE" "$CSV"
+
+          git commit -m "Published poster $NUMBER"
+          git push
+
+          echo "SUCCESS: Poster $NUMBER published."
+          echo "Instagram media ID: $MEDIA_ID"
