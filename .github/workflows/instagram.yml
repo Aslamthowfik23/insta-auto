@@ -274,6 +274,29 @@ jobs:
 
           echo "Instagram media ID: $MEDIA_ID"
 
+          python - "$NUMBER" <<'PY'
+          import csv
+          import sys
+          from pathlib import Path
+
+          path = Path("instagram_master.csv")
+          with path.open(encoding="utf-8-sig", newline="") as f:
+              reader = csv.DictReader(f)
+              fields = reader.fieldnames
+              rows = list(reader)
+          matches = [r for r in rows if int(r["id"]) == int(sys.argv[1])]
+          if len(matches) != 1 or "status" not in fields:
+              raise ValueError("Cannot update CSV publication status")
+          matches[0]["status"] = "Published"
+          temp = path.with_suffix(".tmp")
+          with temp.open("w", encoding="utf-8-sig", newline="") as f:
+              writer = csv.DictWriter(f, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(rows)
+          temp.replace(path)
+          PY
+
+          git add instagram_master.csv
           echo "$((NUMBER + 1))" > "$STATE"
 
           git rm "$PENDING"
