@@ -17,6 +17,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@v5
@@ -31,14 +32,24 @@ jobs:
 
           API="https://graph.facebook.com/v26.0"
           BASE="https://raw.githubusercontent.com/Aslamthowfik23/insta-auto/main"
-
           STATE="posting_state.txt"
 
+          echo "Starting Instagram automation"
+
+          test -n "$TOKEN"
+          test -n "$IG_ID"
+
           if [ ! -f "$STATE" ]; then
-            echo "3" > "$STATE"
+            echo "::error::Posting state missing. Verify the last published poster before restoring it."
+            exit 1
           fi
 
           NUMBER=$(cat "$STATE")
+
+          if ! [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid posting state"
+            exit 1
+          fi
 
           if [ "$NUMBER" -gt 100 ]; then
             echo "All 100 posters completed."
@@ -48,16 +59,24 @@ jobs:
           PENDING="pending_${NUMBER}.txt"
 
           if [ -f "$PENDING" ]; then
-            echo "Previous publication requires review."
+            echo "::error::Previous publication requires review. Stopping to prevent duplicate posts."
             exit 1
           fi
 
           FILE=$(printf "post_%03d.jpg" "$NUMBER")
-
           IMAGE="$BASE/posters/$FILE"
 
-          test -f "posters/$FILE"
-          test -f "instagram_master.csv"
+          echo "Publishing poster: $FILE"
+
+          if [ ! -f "posters/$FILE" ]; then
+            echo "::error::Poster file not found: $FILE"
+            exit 1
+          fi
+
+          if [ ! -f "instagram_master.csv" ]; then
+            echo "::error::CSV file not found"
+            exit 1
+          fi
 
           CAPTION=$(python3 -c '
           import csv
@@ -65,17 +84,95 @@ jobs:
 
           with open("instagram_master.csv", encoding="utf-8-sig", newline="") as f:
               rows = csv.DictReader(f)
-              row = next(r for r in rows if int(r["id"]) == int(sys.argv[1]))
-              caption = row["publish_caption"].strip()
+              matches = [r for r in rows if int(r["id"]) == int(sys.argv[1])]
+
+              if len(matches) != 1:
+                  raise ValueError("Expected exactly one matching CSV row")
+
+              caption = matches[0]["publish_caption"].strip()
+
               if not caption:
                   raise ValueError("Caption is empty")
+
+              if len(caption) > 2200:
+                  raise ValueError("Caption exceeds 2200 characters")
+
               print(caption)
           ' "$NUMBER")
 
-          test -n "$CAPTION"
-
-          echo "Publishing poster: $FILE"
           echo "Caption: $CAPTION"
+
+          echo "Checking public image URL..."
+
+          curl -fLsS \
+            --connect-timeout 15 \
+            --max-time 60 \
+            "$IMAGE" \
+            -o /tmp/instagram-poster.jpg
+
+          python3 -c '
+          from PIL import Image
+          im = Image.open("/tmp/instagram-poster.jpg")
+          print("Image format:", im.format)
+          print("Image dimensions:", im.size)
+          if im.format != "JPEG":
+              raise ValueError("Image is not a valid JPEG")
+          im.verify()
+          '
+
+          api_request() {
+            local BODY
+            local HTTP
+
+            BODY=$(mktemp)
+
+            if ! HTTP=$(curl -sS \
+              --connect-timeout 15 \
+              --max-time 60 \
+              --output "$BODY" \
+              --write-out "%{http_code}" \
+              --header "Authorization: Bearer $TOKEN" \
+              "$@"); then
+
+              echo "::error::Network request failed" >&2
+              rm -f "$BODY"
+              return 1
+            fi
+
+            if ! jq -e 'type == "object"' "$BODY" >/dev/null 2>&1; then
+              echo "::error::Invalid API response. HTTP $HTTP" >&2
+              rm -f "$BODY"
+              return 1
+            fi
+
+            if [[ "$HTTP" != 2* ]] || jq -e '.error != null' "$BODY" >/dev/null; then
+
+              echo "::error::Instagram API returned HTTP $HTTP" >&2
+
+              jq '{
+                message: .error.message,
+                type: .error.type,
+                code: .error.code,
+                error_subcode: .error.error_subcode,
+                error_user_title: .error.error_user_title,
+                error_user_msg: .error.error_user_msg,
+                fbtrace_id: .error.fbtrace_id
+              }' "$BODY" >&2
+
+              rm -f "$BODY"
+              return 1
+            fi
+
+            cat "$BODY"
+            rm -f "$BODY"
+          }
+
+          echo "Checking Instagram account..."
+
+          ACCOUNT=$(api_request \
+            "$API/$IG_ID?fields=id,username")
+
+          echo "$ACCOUNT" | jq '{id,username}'
 
           save_state() {
             git config user.name "Instagram Bot"
@@ -85,28 +182,35 @@ jobs:
             git push
           }
 
-          RESPONSE=$(curl --fail-with-body -sS -X POST \
+          echo "Creating Instagram media container..."
+
+          RESPONSE=$(api_request -X POST \
             "$API/$IG_ID/media" \
             --data-urlencode "image_url=$IMAGE" \
-            --data-urlencode "caption=$CAPTION" \
-            --header "Authorization: Bearer $TOKEN")
+            --data-urlencode "caption=$CAPTION")
 
           ID=$(echo "$RESPONSE" | jq -er '.id')
 
+          echo "Media container created: $ID"
+
+          STATUS="IN_PROGRESS"
+
           for attempt in $(seq 1 12); do
 
-            STATUS=$(curl --fail-with-body -sS \
-              "$API/$ID?fields=status_code" \
-              --header "Authorization: Bearer $TOKEN" \
-              | jq -er '.status_code')
+            CHECK=$(api_request \
+              "$API/$ID?fields=status_code,status")
 
-            echo "Media status: $STATUS"
+            STATUS=$(echo "$CHECK" | jq -er '.status_code')
+
+            echo "Attempt $attempt - Media status: $STATUS"
 
             if [ "$STATUS" = "FINISHED" ]; then
               break
             fi
 
             if [ "$STATUS" = "ERROR" ] || [ "$STATUS" = "EXPIRED" ]; then
+              echo "$CHECK" | jq .
+              echo "::error::Instagram media processing failed"
               exit 1
             fi
 
@@ -114,19 +218,25 @@ jobs:
 
           done
 
-          test "$STATUS" = "FINISHED"
+          if [ "$STATUS" != "FINISHED" ]; then
+            echo "::error::Media processing timed out"
+            exit 1
+          fi
 
           echo "$ID" > "$PENDING"
           git add "$PENDING"
 
           save_state "Reserve poster $FILE"
 
-          RESULT=$(curl --fail-with-body -sS -X POST \
-            "$API/$IG_ID/media_publish" \
-            --data-urlencode "creation_id=$ID" \
-            --header "Authorization: Bearer $TOKEN")
+          echo "Publishing to Instagram..."
 
-          echo "$RESULT" | jq -er '.id'
+          RESULT=$(api_request -X POST \
+            "$API/$IG_ID/media_publish" \
+            --data-urlencode "creation_id=$ID")
+
+          MEDIA_ID=$(echo "$RESULT" | jq -er '.id')
+
+          echo "Instagram media ID: $MEDIA_ID"
 
           echo "$((NUMBER + 1))" > "$STATE"
 
@@ -135,3 +245,4 @@ jobs:
           save_state "Published poster $NUMBER"
 
           echo "Successfully published $FILE"
+          echo "Next poster: $((NUMBER + 1))"
