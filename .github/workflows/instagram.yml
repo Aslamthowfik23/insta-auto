@@ -17,10 +17,25 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@v5
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install required dependencies
+        run: |
+          python -m pip install Pillow
+          python -c "from PIL import Image; print('Pillow installed successfully')"
+          jq --version
+          curl --version
 
       - name: Publish Instagram Poster
         env:
@@ -36,18 +51,20 @@ jobs:
 
           echo "Starting Instagram automation"
 
-          test -n "$TOKEN"
-          test -n "$IG_ID"
+          if [ -z "$TOKEN" ] || [ -z "$IG_ID" ]; then
+            echo "::error::Instagram credentials are missing"
+            exit 1
+          fi
 
           if [ ! -f "$STATE" ]; then
-            echo "::error::Posting state missing. Verify the last published poster before restoring it."
+            echo "::error::Posting state missing. Verify previous posts."
             exit 1
           fi
 
           NUMBER=$(cat "$STATE")
 
           if ! [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::Invalid posting state"
+            echo "::error::Invalid poster number"
             exit 1
           fi
 
@@ -59,7 +76,7 @@ jobs:
           PENDING="pending_${NUMBER}.txt"
 
           if [ -f "$PENDING" ]; then
-            echo "::error::Previous publication requires review. Stopping to prevent duplicate posts."
+            echo "::error::Previous publication requires review. Duplicate protection activated."
             exit 1
           fi
 
@@ -78,7 +95,7 @@ jobs:
             exit 1
           fi
 
-          CAPTION=$(python3 -c '
+          CAPTION=$(python -c '
           import csv
           import sys
 
@@ -95,7 +112,7 @@ jobs:
                   raise ValueError("Caption is empty")
 
               if len(caption) > 2200:
-                  raise ValueError("Caption exceeds 2200 characters")
+                  raise ValueError("Caption exceeds Instagram character limit")
 
               print(caption)
           ' "$NUMBER")
@@ -105,19 +122,38 @@ jobs:
           echo "Checking public image URL..."
 
           curl -fLsS \
+            --retry 2 \
             --connect-timeout 15 \
             --max-time 60 \
             "$IMAGE" \
             -o /tmp/instagram-poster.jpg
 
-          python3 -c '
+          python -c '
           from PIL import Image
-          im = Image.open("/tmp/instagram-poster.jpg")
-          print("Image format:", im.format)
-          print("Image dimensions:", im.size)
-          if im.format != "JPEG":
-              raise ValueError("Image is not a valid JPEG")
-          im.verify()
+          import os
+
+          path = "/tmp/instagram-poster.jpg"
+
+          with Image.open(path) as im:
+              print("Image format:", im.format)
+              print("Image dimensions:", im.size)
+              print("Image mode:", im.mode)
+
+              if im.format != "JPEG":
+                  raise ValueError("Image must be JPEG")
+
+              width, height = im.size
+              ratio = width / height
+
+              if not 0.8 <= ratio <= 1.91:
+                  raise ValueError("Unsupported image aspect ratio")
+
+              im.verify()
+
+          if os.path.getsize(path) > 8 * 1024 * 1024:
+              raise ValueError("Image exceeds 8 MB")
+
+          print("Image validation successful")
           '
 
           api_request() {
@@ -167,7 +203,7 @@ jobs:
             rm -f "$BODY"
           }
 
-          echo "Checking Instagram account..."
+          echo "Verifying Instagram account..."
 
           ACCOUNT=$(api_request \
             "$API/$IG_ID?fields=id,username")
@@ -179,7 +215,7 @@ jobs:
             git config user.email "bot@users.noreply.github.com"
             git add "$STATE"
             git commit -m "$1"
-            git push
+            git push origin HEAD:main
           }
 
           echo "Creating Instagram media container..."
@@ -195,7 +231,7 @@ jobs:
 
           STATUS="IN_PROGRESS"
 
-          for attempt in $(seq 1 12); do
+          for attempt in $(seq 1 18); do
 
             CHECK=$(api_request \
               "$API/$ID?fields=status_code,status")
