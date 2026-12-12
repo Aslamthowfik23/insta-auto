@@ -1,4 +1,4 @@
-id,image_filename,publish_caption,label,headline,support,caption,hashtags,song,artist,status,scheduled_date_ist,scheduled_time_ist
+﻿id,image_filename,publish_caption,label,headline,support,caption,hashtags,song,artist,status,scheduled_date_ist,scheduled_time_ist
 1,posters/post_001.jpg,"Pick the task you keep planning. Spend the next ten minutes doing it.
 
 #1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth",START TODAY.,STOP WAITING. [START DOING.],Action beats planning.,Pick the task you keep planning. Spend the next ten minutes doing it.,#1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth,Run Boy Run,Woodkid,Published,,
@@ -19,7 +19,7 @@ id,image_filename,publish_caption,label,headline,support,caption,hashtags,song,a
 #1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth",START NOW.,YOUR FUTURE IS BUILT [TODAY.],Not on Monday.,Monday has no special power. Use the time you have right now.,#1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth,The Nights,Avicii,Pending,2026-12-11,13:00
 7,posters/post_007.jpg,"Choose the goal that matters most. Give it your best hours, not your leftover time.
 
-#1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth",FOCUS.,PICK ONE GOAL. [PROTECT IT.],Say no to the rest.,"Choose the goal that matters most. Give it your best hours, not your leftover time.",#1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth,Memory Reboot,VØJ & Narvent,Pending,2026-12-11,20:00
+#1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth",FOCUS.,PICK ONE GOAL. [PROTECT IT.],Say no to the rest.,"Choose the goal that matters most. Give it your best hours, not your leftover time.",#1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth,Memory Reboot,VØJ & Narvent,Published,2026-12-11,20:00
 8,posters/post_008.jpg,"Finish a simple version first. Make it better once it exists.
 
 #1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth",BEGIN.,DONE BEATS [PERFECT.],Do it. Improve it later.,Finish a simple version first. Make it better once it exists.,#1PercentDaily #TakeAction #StartToday #OvercomeProcrastination #PersonalGrowth,A Moment Apart,ODESZA,Pending,2026-12-12,07:00
