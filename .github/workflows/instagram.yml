@@ -47,8 +47,6 @@ jobs:
 
           API="https://graph.facebook.com/v26.0"
           BASE="https://raw.githubusercontent.com/Aslamthowfik23/insta-auto/main"
-          STATE="posting_state.txt"
-
           echo "Starting Instagram automation"
 
           if [ -z "$TOKEN" ] || [ -z "$IG_ID" ]; then
@@ -56,42 +54,22 @@ jobs:
             exit 1
           fi
 
-          if [ ! -f "$STATE" ]; then
-            echo "::error::Posting state missing. Verify previous posts."
-            exit 1
-          fi
-
-          NUMBER=$(cat "$STATE")
-
-          if ! [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::Invalid poster number"
-            exit 1
-          fi
-
-          if [ "$NUMBER" -gt 100 ]; then
-            echo "All 100 posters completed."
+          SELECTION=$(python pilot/select_queue.py)
+          MODE=$(echo "$SELECTION" | jq -er '.mode')
+          if [ "$MODE" = "skip" ]; then
+            echo "$SELECTION" | jq -r '.reason'
             exit 0
           fi
-
+          NUMBER=$(echo "$SELECTION" | jq -er '.number')
+          STATE=$(echo "$SELECTION" | jq -er '.state')
+          CSV=$(echo "$SELECTION" | jq -er '.csv')
+          RELIMAGE=$(echo "$SELECTION" | jq -er '.image')
           PENDING="pending_${NUMBER}.txt"
-
-          if [ -f "$PENDING" ]; then
-            echo "::error::Previous publication requires review. Duplicate protection activated."
-            exit 1
-          fi
-
-          FILE=$(printf "post_%03d.jpg" "$NUMBER")
-          IMAGE="$BASE/posters/$FILE"
-
-          echo "Publishing poster: $FILE"
-
-          if [ ! -f "posters/$FILE" ]; then
-            echo "::error::Poster file not found: $FILE"
-            exit 1
-          fi
-
-          if [ ! -f "instagram_master.csv" ]; then
-            echo "::error::CSV file not found"
+          FILE=$(basename "$RELIMAGE")
+          IMAGE="$BASE/$RELIMAGE"
+          echo "Queue: $MODE; publishing poster: $FILE"
+          if [ ! -f "$RELIMAGE" ] || [ ! -f "$CSV" ]; then
+            echo "::error::Approved image or CSV missing"
             exit 1
           fi
 
@@ -99,13 +77,15 @@ jobs:
           import csv
           import sys
 
-          with open("instagram_master.csv", encoding="utf-8-sig", newline="") as f:
+          with open(sys.argv[2], encoding="utf-8-sig", newline="") as f:
               rows = csv.DictReader(f)
               matches = [r for r in rows if int(r["id"]) == int(sys.argv[1])]
 
               if len(matches) != 1:
                   raise ValueError("Expected exactly one matching CSV row")
 
+              if sys.argv[3] == "pilot" and matches[0]["status"] != "Approved":
+                  raise ValueError("Pilot row not approved")
               caption = matches[0]["publish_caption"].strip()
 
               if not caption:
@@ -115,7 +95,7 @@ jobs:
                   raise ValueError("Caption exceeds Instagram character limit")
 
               print(caption)
-          ' "$NUMBER")
+          ' "$NUMBER" "$CSV" "$MODE")
 
           echo "Caption: $CAPTION"
 
@@ -209,6 +189,10 @@ jobs:
             "$API/$IG_ID?fields=id,username")
 
           echo "$ACCOUNT" | jq '{id,username}'
+          if [ "$(echo "$ACCOUNT" | jq -er '.username')" != "dailyonepercentmindset" ]; then
+            echo "::error::Unexpected Instagram account; no publication"
+            exit 1
+          fi
 
           save_state() {
             git config user.name "Instagram Bot"
@@ -274,29 +258,8 @@ jobs:
 
           echo "Instagram media ID: $MEDIA_ID"
 
-          python - "$NUMBER" <<'PY'
-          import csv
-          import sys
-          from pathlib import Path
-
-          path = Path("instagram_master.csv")
-          with path.open(encoding="utf-8-sig", newline="") as f:
-              reader = csv.DictReader(f)
-              fields = reader.fieldnames
-              rows = list(reader)
-          matches = [r for r in rows if int(r["id"]) == int(sys.argv[1])]
-          if len(matches) != 1 or "status" not in fields:
-              raise ValueError("Cannot update CSV publication status")
-          matches[0]["status"] = "Published"
-          temp = path.with_suffix(".tmp")
-          with temp.open("w", encoding="utf-8-sig", newline="") as f:
-              writer = csv.DictWriter(f, fieldnames=fields)
-              writer.writeheader()
-              writer.writerows(rows)
-          temp.replace(path)
-          PY
-
-          git add instagram_master.csv
+          python pilot/record_publish.py "$CSV" "$NUMBER" "$MEDIA_ID" "$MODE"
+          git add "$CSV"
           echo "$((NUMBER + 1))" > "$STATE"
 
           git rm "$PENDING"
@@ -304,4 +267,5 @@ jobs:
           save_state "Published poster $NUMBER"
 
           echo "Successfully published $FILE"
-          echo "Next poster: $((NUMBER + 1))"
+          echo "Next $MODE poster: $((NUMBER + 1))"
+
